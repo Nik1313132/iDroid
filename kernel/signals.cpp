@@ -769,18 +769,19 @@ int thread_resume_port(uint32_t port) {
 
 // Suppress repeated unsupported/short-buffer thread_get_state diagnostics for the
 // same (flavor, count) pair so polling callers cannot flood ikernel.log (#3870).
-// Lock-free so a fork never catches a lock held; returns true if already logged
-// or if the table is full.
+// Lock-free so a fork never catches a lock held; cleared in guest_signals_on_fork()
+// so each child process logs its own first occurrence. Returns true if already
+// logged or if the table is full.
+static std::atomic<bool> g_get_state_zero_seen{false};
+static std::atomic<uint64_t> g_get_state_seen[64];
+
 static bool thread_get_state_logged(uint32_t flavor, uint32_t count) {
-  if (flavor == 0 && count == 0) {
-    static std::atomic<bool> zero_seen{false};
-    return zero_seen.exchange(true, std::memory_order_relaxed);
-  }
+  if (flavor == 0 && count == 0)
+    return g_get_state_zero_seen.exchange(true, std::memory_order_relaxed);
   const uint64_t key = (uint64_t{flavor} << 32) | count;
-  static std::atomic<uint64_t> seen[64];
   const size_t start = (key ^ (key >> 32)) % 64;
   for (size_t k = 0; k < 64; ++k) {
-    std::atomic<uint64_t>& slot = seen[(start + k) % 64];
+    std::atomic<uint64_t>& slot = g_get_state_seen[(start + k) % 64];
     uint64_t have = slot.load(std::memory_order_relaxed);
     if (have == key) return true;
     if (!have && slot.compare_exchange_strong(have, key, std::memory_order_relaxed)) return false;
@@ -2274,6 +2275,8 @@ void guest_signals_on_fork(ThreadHost* th) {
   __atomic_store_n(&g_pending_guest_sigs, 0, __ATOMIC_RELAXED);
   __atomic_store_n(&g_need_reap_children, 0, __ATOMIC_RELAXED);
   memset(g_pending_sender_pid, 0, sizeof g_pending_sender_pid);
+  g_get_state_zero_seen.store(false, std::memory_order_relaxed);
+  for (auto& slot : g_get_state_seen) slot.store(0, std::memory_order_relaxed);
   if (th) {
     th->pending_sigs = 0;
     th->has_sigsuspend_restore = 0;

@@ -1326,6 +1326,23 @@ int main() {
     check(r7 == 4 && r8 == 4 && g_get_state_logs == before + 4 &&
               strcmp(g_last_get_state_log, "ikernel: thread_get_state: flavor 6 count 1") == 0,
           "short-buffer thread_get_state (6, 1) logs once");
+
+    // Forked children reset deduplication state and log their own first occurrence.
+    guest_signals_on_fork(nullptr);
+    cnt = 130;
+    const int f1 = thread_get_state_port(kSelfPort, 15, dbg, &cnt);
+    cnt = 130;
+    const int f2 = thread_get_state_port(kSelfPort, 15, dbg, &cnt);
+    check(f1 == 4 && f2 == 4 && g_get_state_logs == before + 5 &&
+              strcmp(g_last_get_state_log, "ikernel: thread_get_state: flavor 15 count 130") == 0,
+          "fork reset allows thread_get_state (15, 130) to log once again");
+    cnt = 0;
+    const int f3 = thread_get_state_port(kSelfPort, 0, dbg, &cnt);
+    cnt = 0;
+    const int f4 = thread_get_state_port(kSelfPort, 0, dbg, &cnt);
+    check(f3 == 4 && f4 == 4 && g_get_state_logs == before + 6 &&
+              strcmp(g_last_get_state_log, "ikernel: thread_get_state: flavor 0 count 0") == 0,
+          "fork reset allows thread_get_state (0, 0) to log once again");
   }
 
   // 7. task_info (MIG 3405) exact and short capacities for flavors 7, 14, 19, 24, 28.
