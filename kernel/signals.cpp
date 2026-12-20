@@ -767,6 +767,28 @@ int thread_resume_port(uint32_t port) {
   }
 }
 
+// Suppress repeated unsupported/short-buffer thread_get_state diagnostics for the
+// same (flavor, count) pair so polling callers cannot flood ikernel.log (#3870).
+// Lock-free so a fork never catches a lock held; returns true if already logged
+// or if the table is full.
+static bool thread_get_state_logged(uint32_t flavor, uint32_t count) {
+  if (flavor == 0 && count == 0) {
+    static std::atomic<bool> zero_seen{false};
+    return zero_seen.exchange(true, std::memory_order_relaxed);
+  }
+  const uint64_t key = (uint64_t{flavor} << 32) | count;
+  static std::atomic<uint64_t> seen[64];
+  const size_t start = (key ^ (key >> 32)) % 64;
+  for (size_t k = 0; k < 64; ++k) {
+    std::atomic<uint64_t>& slot = seen[(start + k) % 64];
+    uint64_t have = slot.load(std::memory_order_relaxed);
+    if (have == key) return true;
+    if (!have && slot.compare_exchange_strong(have, key, std::memory_order_relaxed)) return false;
+    if (have == key) return true;
+  }
+  return true;
+}
+
 int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count) {
   ThreadHost* th = live_find(port);
   if (!th) return 4;
@@ -777,7 +799,8 @@ int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_
   if (flavor == 17 ? *count < kNeonWords
       : flavor == 7 ? *count < kExcWords
                     : ((flavor != 6 && flavor != 1) || *count < head + kWords)) {
-    logf("ikernel: thread_get_state: flavor %u count %u", flavor, *count);
+    if (!thread_get_state_logged(flavor, *count))
+      logf("ikernel: thread_get_state: flavor %u count %u", flavor, *count);
     return 4;
   }
   if (flavor == 7) {
